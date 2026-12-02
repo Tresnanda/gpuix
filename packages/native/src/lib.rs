@@ -25,6 +25,7 @@ mod kybern_icon;
 mod scroll_layout;
 mod clipboard;
 mod frame_clock;
+mod focus_reveal;
 mod paint_replay;
 mod subtree_translation;
 mod subtree_transform;

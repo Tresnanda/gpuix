@@ -2842,6 +2842,22 @@ impl GpuixRenderer {
         #[cfg(not(any(target_os="macos",target_os="windows",target_os="linux",target_os="freebsd")))]
         {let _=(x,y,delta_x,delta_y,phase,modifiers);Err(Error::from_reason("Phase injection is not supported on this platform"))}
     }
+    /// Kybern: a trackpad pinch at a window point (`delta` 0.1 magnifies 10 %), for the on-screen checks.
+    #[napi]
+    pub fn simulate_pinch(&self, x:f64, y:f64, delta:f64, phase:String, modifiers:Option<String>) -> Result<()> {
+        let phase=crate::automation::parse_scroll_phase(&phase).ok_or_else(||Error::from_reason("Unknown native pinch phase"))?;
+        let modifiers=crate::automation::parse_modifiers(modifiers.as_deref());
+        #[cfg(any(target_os="macos",target_os="windows",target_os="linux",target_os="freebsd"))]
+        return update_window_without_view(move |window,cx| {
+            window.dispatch_event(gpui::PlatformInput::Pinch(gpui::PinchEvent {
+                position:gpui::point(gpui::px(x as f32),gpui::px(y as f32)),
+                delta:delta as f32,
+                modifiers,phase,
+            }),cx);
+        });
+        #[cfg(not(any(target_os="macos",target_os="windows",target_os="linux",target_os="freebsd")))]
+        {let _=(x,y,delta,phase,modifiers);Err(Error::from_reason("Pinch injection is not supported on this platform"))}
+    }
     #[napi]
     pub fn set_window_background(&self, mode: String) -> Result<()> {
         let appearance = crate::window_platform::background(&mode)?;
@@ -5588,7 +5604,32 @@ impl GpuixView {
         let Some((list_id, index)) = location else {
             return false;
         };
-        self.scroll_virtual_list_to_item(list_id, index, 0.0)
+        // Kybern: like `scrollIntoView({ block: "nearest" })` (`focus_reveal.rs`).
+        // A fully visible row leaves the list where it is; any other row moves it
+        // only as far as the nearest edge. Before, every focus put the row at the
+        // top, so a click on a visible row jumped the list between mouse-down
+        // (which focuses) and mouse-up.
+        let Some(state) = self.list_state(list_id) else {
+            return self.scroll_virtual_list_to_item(list_id, index, 0.0);
+        };
+        let top = if index < state.logical_scroll_top().item_ix {
+            Some(0.0)
+        } else if let Some(item) = state.bounds_for_item(index) {
+            let view = state.viewport_bounds();
+            crate::focus_reveal::nearest_item_top(
+                f32::from(item.top()),
+                f32::from(item.bottom()),
+                f32::from(view.top()),
+                f32::from(view.bottom()),
+            )
+        } else {
+            // Not measured yet: the top, as before.
+            Some(0.0)
+        };
+        match top {
+            None => true,
+            Some(top) => self.scroll_virtual_list_to_item(list_id, index, -top),
+        }
     }
 }
 
@@ -7262,6 +7303,27 @@ pub(crate) fn build_host_container(
                         p.delta_y = Some(f64::from(f32::from(pixel_delta.y)));
 
                         p.touch_phase = Some(match scroll_event.touch_phase {
+                            gpui::TouchPhase::Started => "started".to_string(),
+                            gpui::TouchPhase::Moved => "moved".to_string(),
+                            gpui::TouchPhase::Ended => "ended".to_string(),
+                            gpui::TouchPhase::Cancelled => "cancelled".to_string(),
+                        });
+                    });
+                });
+            }
+
+            // ── Trackpad pinch (Kybern) ──────────────────────────
+            // GPUI's PinchEvent: macOS magnify, Wayland pointer-gestures and
+            // XInput 2.4 pinches. Windows precision touchpads send Ctrl+wheel.
+            "pinch" => {
+                el = el.on_pinch(move |pinch, _window, _cx| {
+                    emit_event_full(&callback, id, "pinch", |p| {
+                        let (x, y) = point_to_xy(pinch.position);
+                        p.x = Some(x);
+                        p.y = Some(y);
+                        p.scale = Some(f64::from(pinch.delta));
+                        p.modifiers = Some(pinch.modifiers.into());
+                        p.touch_phase = Some(match pinch.phase {
                             gpui::TouchPhase::Started => "started".to_string(),
                             gpui::TouchPhase::Moved => "moved".to_string(),
                             gpui::TouchPhase::Ended => "ended".to_string(),

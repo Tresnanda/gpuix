@@ -181,6 +181,10 @@ struct InlineFlow {
     interaction: InlineInteraction,
     /// The link under the pointer at prepaint.
     hovered: Option<usize>,
+    /// Kybern: the flow's hitbox, inserted at prepaint when it has links. A link takes clicks and shows its hover
+    /// underline only while this is under the pointer, so a card painted over the flow (the composer over the
+    /// transcript) keeps the clicks and hovers it receives.
+    hitbox: Option<gpui::Hitbox>,
 }
 
 /// Index of the link under `mouse` in the whole flow. A word wholly inside one
@@ -299,6 +303,8 @@ impl Element for InlineFlow {
         }
         let layout = layout.as_ref().unwrap();
         let hover = interaction.link_line.is_some_and(|(_, always)| !always);
+        self.hitbox = (!data.flat.links.is_empty() && (hover || interaction.on_link.is_some()))
+            .then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal));
         self.hovered = if hover { flow_link_at(data, layout, bounds, window.mouse_position(), window) } else { None };
         let clip = window.content_mask().bounds;
         let washes = Rc::new(RefCell::new(None));
@@ -369,6 +375,8 @@ impl Element for InlineFlow {
                 links,
                 underlines: underlines.unwrap_or_default(),
                 on_link: interaction.on_link.clone(),
+                link_gate: self.hitbox.clone(),
+                hover_underlines: hover,
                 extra_wash,
                 highlight: interaction.highlight.clone().map(|context| crate::text::HighlightSource::NativeFragment {
                     context,
@@ -422,13 +430,15 @@ impl Element for InlineFlow {
             child.paint(window, cx)
         }
         if self.interaction.link_line.is_some_and(|(_, always)| !always) && !self.data.flat.links.is_empty() {
-            let (data, layout) = (self.data.clone(), state.clone());
-            let hovered = self.hovered;
+            let (data, layout, hitbox) = (self.data.clone(), state.clone(), self.hitbox.clone());
+            let open = move |window: &Window| hitbox.as_ref().is_none_or(|hitbox| hitbox.is_under_pointer(window));
+            // The underline this frame painted: none while something in front has the pointer.
+            let hovered = if open(window) { self.hovered } else { None };
             window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _cx| {
                 if phase != gpui::DispatchPhase::Bubble {
                     return;
                 }
-                let next = layout.borrow().as_ref().and_then(|layout| flow_link_at(&data, layout, bounds, event.position, window));
+                let next = if open(window) { layout.borrow().as_ref().and_then(|layout| flow_link_at(&data, layout, bounds, event.position, window)) } else { None };
                 if next != hovered {
                     window.refresh();
                 }
@@ -516,5 +526,5 @@ fn inline_element(flat: &FlatText, size: f32, line: f32, align: Option<TableAlig
     };
     let data=if let Some(cache)=&viewport {crate::markdown_view::cached(cache,base,create)}else{Rc::new(create())};
     let layout=if let Some(cache)=&viewport {crate::markdown_view::cached(cache,base,||RefCell::new(None))}else{Rc::new(RefCell::new(None))};
-    InlineFlow {data,layout,interaction,hovered:None}.into_any_element()
+    InlineFlow {data,layout,interaction,hovered:None,hitbox:None}.into_any_element()
 }

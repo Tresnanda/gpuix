@@ -89,6 +89,11 @@ pub struct EventPayload {
     /// Populated for: scroll (trackpad gestures).
     pub touch_phase: Option<String>,
 
+    /// Kybern: how much a trackpad pinch magnified since its last event (0.1 is
+    /// 10 % larger, negative shrinks; GPUI's `PinchEvent::delta`), with the
+    /// pinch centre in `x`/`y` and its `touch_phase`. Populated for: pinch.
+    pub scale: Option<f64>,
+
     // ── Hover ────────────────────────────────────────────────────────
     /// true = mouse entered element, false = mouse left element.
     /// Populated for: mouseEnter, mouseLeave.
@@ -182,6 +187,7 @@ impl Default for EventPayload {
             delta_y: None,
             precise: None,
             touch_phase: None,
+            scale: None,
             hovered: None,
             value: None,
             old_line: None,

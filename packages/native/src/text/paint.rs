@@ -228,6 +228,12 @@ pub struct SelectableText {
     pub links: Vec<(Range<usize>, String)>,
     /// Called with the payload of the range under a click.
     pub on_link: Option<Arc<dyn Fn(&str, Option<(f64, f64)>)>>,
+    /// Kybern: the hitbox that must be under the pointer (nothing painted in front of it) for a link to take a
+    /// click or show its hover underline. An inline flow passes its own, which spans all its pieces; `None` makes
+    /// the text insert one for itself when it has links.
+    pub link_gate: Option<gpui::Hitbox>,
+    /// `underlines` are the hovered link's (not every link's): painted only while `link_gate` is under the pointer.
+    pub hover_underlines: bool,
     /// False under `userSelect: "none"`: the text is still painted, logged and
     /// clickable, but it does not join the selection registry.
     pub selectable: bool,
@@ -261,6 +267,8 @@ impl SelectableText {
             shared_links: None,
             links: Vec::new(),
             on_link: None,
+            link_gate: None,
+            hover_underlines: false,
             selectable: true,
             group: None,
             highlight: None,
@@ -324,6 +332,8 @@ pub fn selectable_text(opts: SelectableText) -> gpui::AnyElement {
         link_underline,
         underlines,
         on_link,
+        link_gate,
+        hover_underlines,
         selectable,
         group,
         highlight,
@@ -339,9 +349,18 @@ pub fn selectable_text(opts: SelectableText) -> gpui::AnyElement {
     let styled=if let Some(layout)=retained_layout {styled.with_layout(layout)}else{styled};
     let layout = styled.layout().clone();
 
+    // A link takes a click, and shows its hover underline, only while nothing painted in front of the text (the
+    // floating composer over the transcript) has the pointer: the links are hit-tested here by position, so
+    // without a hitbox in GPUI's hit test a click on that card would open the link underneath it.
+    let own_gate = link_gate.is_none()
+        && !links.is_empty()
+        && (on_link.is_some() || link_underline.as_ref().is_some_and(|line| !line.always));
     let underlay = canvas(
-        |_, _, _| (),
-        move |_, _, window, _| {
+        move |bounds, window, _| {
+            link_gate.or_else(|| own_gate.then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)))
+        },
+        move |_, gate: Option<gpui::Hitbox>, window, _| {
+            let gate_open = |window: &Window| gate.as_ref().is_none_or(|gate| gate.is_under_pointer(window));
             if let Some(paint) = &extra_wash {
                 paint(&layout, window);
             }
@@ -391,7 +410,8 @@ pub fn selectable_text(opts: SelectableText) -> gpui::AnyElement {
                 });
             }
             PAINTED.with(|p| p.borrow_mut().push(text.clone()));
-            for underline in &underlines {
+            let underlines_shown = !hover_underlines || gate_open(window);
+            for underline in underlines.iter().filter(|_| underlines_shown) {
                 let rects = range_rects(&layout, &underline.range, 0.0, 0.0);
                 let last = rects.len().saturating_sub(1);
                 for (index, rect) in rects.into_iter().enumerate() {
@@ -403,7 +423,7 @@ pub fn selectable_text(opts: SelectableText) -> gpui::AnyElement {
             }
             if let Some(line) = &link_underline {
                 let hit = |position| layout.index_for_position(position).ok().and_then(|ix| links.iter().position(|(r,_)|r.contains(&ix)));
-                let hovered = if line.always { None } else { hit(window.mouse_position()) };
+                let hovered = if line.always || !gate_open(window) { None } else { hit(window.mouse_position()) };
                 let ranges: Vec<&Range<usize>> = if line.always { line.ranges.iter().collect() } else { hovered.and_then(|index| line.ranges.get(index)).into_iter().collect() };
                 for range in ranges {
                     for rect in link_line_rects(&layout, &text, range) {
@@ -411,16 +431,17 @@ pub fn selectable_text(opts: SelectableText) -> gpui::AnyElement {
                     }
                 }
                 if !line.always {
-                    let layout=layout.clone(); let links=links.clone();
+                    let layout=layout.clone(); let links=links.clone(); let gate=gate.clone();
                     window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _cx| {
                         if phase != gpui::DispatchPhase::Bubble { return; }
+                        if gate.as_ref().is_some_and(|gate| !gate.is_under_pointer(window)) { if hovered.is_some() { window.refresh(); } return; }
                         let next=layout.index_for_position(event.position).ok().and_then(|ix|links.iter().position(|(r,_)|r.contains(&ix)));
                         if next != hovered { window.refresh(); }
                     });
                 }
             }
             if let Some(on_link) = &on_link {
-                register_link_listener(window, &layout, &links, on_link, &selection);
+                register_link_listener(window, &layout, &links, on_link, &selection, gate.clone());
             }
         },
     )
@@ -494,6 +515,7 @@ fn register_link_listener(
     links: &[(Range<usize>, String)],
     on_link: &Arc<dyn Fn(&str, Option<(f64, f64)>)>,
     selection: &SharedSelection,
+    gate: Option<gpui::Hitbox>,
 ) {
     use gpui::{DispatchPhase, MouseButton, MouseUpEvent};
 
@@ -506,11 +528,15 @@ fn register_link_listener(
         on_link.clone(),
         selection.clone(),
     );
-    window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, _cx| {
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _cx| {
         if phase != DispatchPhase::Bubble || !matches!(e.button, MouseButton::Left | MouseButton::Right) {
             return;
         }
         if !layout.bounds().contains(&e.position) {
+            return;
+        }
+        // Something painted in front of the text has the pointer (the composer over the transcript).
+        if gate.as_ref().is_some_and(|gate| !gate.is_under_pointer(window)) {
             return;
         }
         // A drag that ends on a link is a selection, not a navigation. gpui
