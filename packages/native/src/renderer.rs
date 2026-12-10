@@ -2880,6 +2880,19 @@ impl GpuixRenderer {
         update_window_without_view(move |_window, cx| cx.write_to_clipboard(item))
     }
 
+    /// Kybern: put text on the system clipboard (GPUI `write_to_clipboard`), done before it returns. Kybern's
+    /// `platform/os.ts` uses it on Windows instead of starting PowerShell for every copy.
+    #[napi]
+    pub fn write_clipboard_text(&self, text: String) -> Result<()> {
+        update_window_without_view(move |_window, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)))
+    }
+
+    /// Kybern: the clipboard's text (GPUI `read_from_clipboard`), or null when it holds none.
+    #[napi]
+    pub fn read_clipboard_text(&self) -> Result<Option<String>> {
+        update_window_without_view(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
     /// Open the platform save panel in `directory`. Resolves to `[path]`, or null when cancelled.
     #[napi(ts_return_type = "Promise<Array<string> | null>")]
     pub fn prompt_for_new_path<'env>(&self, env: &'env Env, directory: String, suggested_name: Option<String>) -> Result<Object<'env>> {
