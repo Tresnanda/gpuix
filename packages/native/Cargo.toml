@@ -135,6 +135,10 @@ path = "examples/hello.rs"
 name = "bench_serde"
 path = "examples/bench_serde.rs"
 
+# taffy 0.13.0 with a two-way measurement cache: nested flex columns cost 2^depth without it (vendor/taffy/KYBERN.md).
+[patch.crates-io]
+taffy = { path = "vendor/taffy" }
+
 [profile.release]
 lto = true
 
